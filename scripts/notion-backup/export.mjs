@@ -30,19 +30,50 @@ if (!process.env.NOTION_TOKEN || !ROOT_PAGE_ID) {
 }
 
 const notion = new Client({ auth: process.env.NOTION_TOKEN });
-const n2m = new NotionToMarkdown({ notionClient: notion });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let pageCount = 0;
 let apiCalls = 0;
+let retryCount = 0;
+
+/** 遇到 429 限速时按 Retry-After 等待并重试 */
+async function withRetry(fn, maxRetries = 8) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err.code === "rate_limited" && attempt < maxRetries) {
+        retryCount++;
+        const retryAfterSec =
+          Number(err.headers?.get?.("retry-after")) ||
+          Math.min(2 ** attempt * 5, 60);
+        console.log(`  被 API 限速，等待 ${retryAfterSec}s 后重试（第 ${attempt + 1} 次）...`);
+        await sleep(retryAfterSec * 1000);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
 
 async function throttled(fn) {
   apiCalls++;
-  const result = await fn();
+  const result = await withRetry(fn);
   await sleep(REQUEST_DELAY_MS);
   return result;
 }
+
+// notion-to-md 内部会直接调用 client 且不带限速/重试，
+// 给 client 的方法打补丁，让它内部的调用也能自动重试。
+const origChildrenList = notion.blocks.children.list.bind(notion.blocks.children);
+notion.blocks.children.list = (...args) => withRetry(() => origChildrenList(...args));
+if (notion.blocks.retrieve) {
+  const origBlockRetrieve = notion.blocks.retrieve.bind(notion.blocks);
+  notion.blocks.retrieve = (...args) => withRetry(() => origBlockRetrieve(...args));
+}
+
+const n2m = new NotionToMarkdown({ notionClient: notion });
 
 /** Windows 文件名安全化 */
 function sanitize(name) {
@@ -105,7 +136,7 @@ async function main() {
   await fs.rm(OUT_DIR, { recursive: true, force: true });
   await fs.mkdir(OUT_DIR, { recursive: true });
   await exportPage(ROOT_PAGE_ID, OUT_DIR);
-  console.log(`\n完成：共导出 ${pageCount} 个页面，${apiCalls} 次 API 调用`);
+  console.log(`\n完成：共导出 ${pageCount} 个页面，${apiCalls} 次 API 调用，${retryCount} 次限速重试`);
 }
 
 main().catch((err) => {
