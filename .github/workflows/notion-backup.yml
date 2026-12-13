@@ -1,0 +1,42 @@
+name: Notion Backup
+
+on:
+  schedule:
+    # 每天北京时间 00:30（UTC 16:30）备份一次
+    - cron: "30 16 * * *"
+  workflow_dispatch: # 允许在 Actions 页面手动触发
+
+permissions:
+  contents: write
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        working-directory: scripts/notion-backup
+        run: npm install
+
+      - name: Export Notion page tree to markdown
+        run: node scripts/notion-backup/export.mjs
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_ROOT_PAGE_ID: ${{ secrets.NOTION_ROOT_PAGE_ID }}
+
+      - name: Commit and push changes
+        run: |
+          git config user.name "notion-backup-bot"
+          git config user.email "notion-backup-bot@users.noreply.github.com"
+          git add notion-backup
+          if git diff --cached --quiet; then
+            echo "No changes to back up."
+          else
+            git commit -m "chore: notion backup $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi

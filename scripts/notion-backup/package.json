@@ -1,0 +1,10 @@
+{
+  "name": "notion-backup",
+  "private": true,
+  "type": "module",
+  "description": "Export a Notion page tree to markdown files for git backup",
+  "dependencies": {
+    "@notionhq/client": "^2.2.15",
+    "notion-to-md": "^3.1.1"
+  }
+}
